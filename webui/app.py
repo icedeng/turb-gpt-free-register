@@ -35,6 +35,7 @@ _PREPARED_DOWNLOAD_TTL = 600
 
 _POOL_SOURCE_VALUES = frozenset(("all", "outlook", "generic_api", "imap", "cloudflare_domain"))
 
+from webui.account_import import register_account_import_routes
 
 def _pool_source_arg(default: str = "outlook") -> str:
     src = str(request.args.get("source") or "").strip().lower()
@@ -336,6 +337,7 @@ def create_app(auth_code: str | None = None) -> Flask:
 
     init_auth(app, auth_code=auth_code)
     register_auth_routes(app)
+    register_account_import_routes(app)  # 导入已有账号
 
     @app.before_request
     def validate_json_object():

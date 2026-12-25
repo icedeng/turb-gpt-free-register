@@ -1,0 +1,22 @@
+#tab-account-import .import-heading {
+  display: flex; align-items: baseline; flex-wrap: wrap; gap: 6px 12px;
+  color: var(--muted); font-size: 13px;
+}
+#tab-account-import .import-heading label {
+  color: var(--text); font-size: 15px; font-weight: 600;
+}
+#tab-account-import .import-formats {
+  display: grid; gap: 10px; padding: 14px; border-radius: 8px;
+  color: var(--text); background: var(--soft); font-size: 13px;
+}
+#tab-account-import .import-formats div {
+  display: flex; align-items: center; gap: 12px; overflow-wrap: anywhere;
+}
+#tab-account-import .import-formats span {
+  flex: none; padding: 3px 8px; border-radius: 4px; font-size: 12px;
+  color: var(--sidebar-accent); background: var(--sidebar-accent-soft);
+}
+#tab-account-import .outlook-import-foot {
+  align-items: center; flex-wrap: wrap; font-size: 14px;
+}
+#account-import-note { margin-right: auto; font-size: 13px; color: var(--muted); }

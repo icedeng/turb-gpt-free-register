@@ -3948,3 +3948,31 @@ def recover_interrupted_account_inspections(error: str = "WebUI 重启，巡检�
             run.update(status="interrupted", finished_at=_now(), error=error)
             conn.execute("UPDATE account_inspections SET status=?,payload=? WHERE id=?", (run["status"], _inspection_payload(run), run["id"]))
         return len(rows)
+
+
+# ============================================================
+# 公共数据库接口
+# ============================================================
+
+LOCK = _LOCK  # 对外公开，复用原有锁
+
+def ensure_sqlite() -> None:
+    """确保 SQLite 数据库已初始化。"""
+    _ensure_sqlite()
+
+def get_sqlite_conn() -> sqlite3.Connection:
+    """创建短生命周期连接；WAL 允许 WebUI 读与注册线程写并行。"""
+    return _sqlite_conn()
+
+def get_now() -> str:
+    return _now()
+
+def select_account(conn, acc_id: int | None = None, email: str | None = None) -> dict | None:
+    """按主键读取一行；兼容历史 ID / 邮箱 OR 匹配时的首个账号语义。"""
+    return _select_account(conn,acc_id, email)
+
+def write_account_row(conn, row):
+     _write_account_row(conn, row)
+
+def next_account_id_in_transaction(conn):
+    return _next_account_id_in_transaction(conn)

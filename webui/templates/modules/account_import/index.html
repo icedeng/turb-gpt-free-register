@@ -1,0 +1,27 @@
+<div id="tab-account-import" class="hidden">
+  <h1 class="register-title">导入账号</h1>
+  <section class="accounts-panel-v2" aria-label="导入已有账号">
+    <div class="outlook-import-body">
+      <div class="import-heading">
+        <label for="account-import-lines">账号列表</label>
+        <span>每行一个账号，两种格式可混用</span>
+      </div>
+      <div class="import-formats" id="account-import-formats">
+        <div><span>三列</span><code>邮箱----ChatGPT 密码----2FA</code></div>
+        <div><span>四列</span><code>邮箱----ChatGPT 密码----2FA----邮箱取码接口</code></div>
+      </div>
+      <textarea id="account-import-lines" rows="9" autocomplete="off" spellcheck="false"
+        aria-describedby="account-import-formats account-import-note"
+        placeholder="点击「填入示例」查看两种格式">alice@example.com----示例密码 A----示例 2FA A
+bob@example.com----示例密码 B----示例 2FA B----https://example.invalid/mail</textarea>
+    </div>
+    <div class="outlook-import-foot">
+      <span id="account-import-note">密码含 + 时请用 ---- 或制表符分隔。会补齐此前只导入邮箱的本地记录，已有完整资料的账号自动跳过。</span>
+      <button type="button" class="jobs-tb-btn" id="account-import-example">清空示例</button>
+      <button type="button" class="jobs-tb-btn jobs-tb-btn--primary" id="submit-local-accounts">导入账号</button>
+    </div>
+  </section>
+</div>
+<script>
+  {% include "modules/account_import/script.js" %}
+</script>
