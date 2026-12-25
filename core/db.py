@@ -209,7 +209,22 @@ def _ensure_sqlite() -> None:
                     key TEXT PRIMARY KEY,
                     value TEXT NOT NULL
                 );
+                CREATE TABLE IF NOT EXISTS phone_verifications (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    email TEXT NOT NULL DEFAULT '',
+                    phone TEXT NOT NULL DEFAULT '',
+                    provider TEXT NOT NULL DEFAULT '',
+                    activation_id TEXT NOT NULL DEFAULT '',
+                    cost REAL,
+                    country TEXT NOT NULL DEFAULT '',
+                    created_at TEXT NOT NULL DEFAULT ''
+                );
+                CREATE INDEX IF NOT EXISTS idx_phone_verifications_email
+                    ON phone_verifications(email COLLATE NOCASE);
+                CREATE INDEX IF NOT EXISTS idx_phone_verifications_phone
+                    ON phone_verifications(phone);
             """)
+            # === phone_verifications 是 ice 新增的表，用于记录手机接码的 ===
             # 旧批次日期字段默认为 NULL；持写锁后再查列，兼容多进程首次升级。
             columns = {row[1] for row in conn.execute("PRAGMA table_info(codex_batches)")}
             if not {"date_from", "date_to"} <= columns:

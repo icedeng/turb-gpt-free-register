@@ -52,6 +52,8 @@ from core.openai_auth import (
 from core import db
 from core import sms_provider
 from curl_cffi import requests as curl_requests
+# 接码的手机记录
+from core import phone_verifications
 
 logger = logging.getLogger(__name__)
 
@@ -1316,7 +1318,7 @@ def _sleep_before_phone_retry(attempt: int, max_retries: int, *, prefix: str = "
     _interruptible_sleep(seconds)
 
 
-def _do_phone_verification(session: BrowserSession) -> dict:
+def _do_phone_verification(session: BrowserSession, email: str = "") -> dict:
     """
     用接码平台拿号 → add-phone/send 发短信 → 收码 → phone-otp/validate。
     一个号收不到码或被 OpenAI 拒就取消换号，最多 SMS_MAX_RETRIES 次（热加载）。
@@ -1402,6 +1404,12 @@ def _do_phone_verification(session: BrowserSession) -> dict:
                     continue
 
                 # 成功
+                phone_verifications.record_verified_phone(
+                    email=email,
+                    phone=f"+{phone}",
+                    provider=provider,
+                    activation_id=activation_id,
+                )
                 sms_provider.complete(activation_id, http)
                 logger.info("[Codex] 手机号验证通过")
                 return _resp_json(val_resp)
@@ -1970,7 +1978,7 @@ def run_codex_oauth(
         # 5. 是否需要手机号也完全由 Auth 返回决定，不再因为走过 OTP/密码而固定执行。
         if not early_callback_url and _is_phone_step(auth_result):
             logger.info("[Codex] Auth 明确要求手机号验证，开始接码：%s", email)
-            phone_result = _do_phone_verification(session)
+            phone_result = _do_phone_verification(session, email=email)
             phone_continue = _extract_continue_url(phone_result)
             if phone_continue:
                 early_callback_url = _follow_login_continue(

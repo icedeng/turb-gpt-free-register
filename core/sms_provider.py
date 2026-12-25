@@ -37,6 +37,8 @@ from curl_cffi.requests.exceptions import ConnectionError as CurlConnectionError
 # 这样 WebUI 调 config.reload_all() 后，本模块通过 codex.X 读到的是最新值。
 from config import codex as _cfg
 from config import IMPERSONATE
+# 接码的手机记录
+from core import phone_verifications
 
 logger = logging.getLogger(__name__)
 
@@ -618,6 +620,13 @@ def acquire_number(
                     phone = str(data.get("phoneNumber") or data.get("phone") or "").strip()
                     if activation_id and phone:
                         _ACQUIRED_AT[activation_id] = time.time()
+                        # 接码的手机记录
+                        phone_verifications.set_activation_meta(
+                            activation_id,
+                            cost=data.get("activationCost"),
+                            country=str(data.get("countryCode") or country or ""),
+                            provider="smsbower",
+                        )
                         return activation_id, phone
                 raise SmsProviderError(f"SMSBower getNumberV2 响应格式异常：{text[:200]}")
             if not text.startswith("ACCESS_NUMBER:"):
@@ -910,6 +919,9 @@ def set_status(activation_id: str, status: int, http: CurlSession | None = None)
 
 def complete(activation_id: str, http: CurlSession | None = None) -> None:
     """标记激活完成（status=6）。失败只告警不抛，避免影响主流程。"""
+    # 接码的手机记录
+    phone_verifications.clear_activation_meta(activation_id)
+
     if activation_id.startswith("local:"):
         return
     if _provider() == "l":
@@ -1023,6 +1035,9 @@ def cancel(activation_id: str, http: CurlSession | None = None, background: bool
 
     失败只告警不抛，不影响主流程。
     """
+    # 接码的手机记录
+    phone_verifications.clear_activation_meta(activation_id)
+
     if activation_id.startswith("local:"):
         record_failure(activation_id, "号码验证取消或中断")
         return
