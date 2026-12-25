@@ -441,6 +441,9 @@ def _extract_structured_api_code(text: str, after_ts: float | None = None) -> tu
         return None
     if not isinstance(data, dict):
         return None
+    # 如果接口明确返回 code: null，直接返回 None，不再拍平 JSON 兜底
+    if "code" in data and data.get("code") is None:
+        return None
 
     # 常见字段优先级：code / otp / verification_code；没有再回退从拉平文本提取。
     raw_code = (
@@ -921,7 +924,24 @@ def fetch_latest_otp(
                         after_ts=None if public_inbox_api_url else after_ts,
                     )
                 structured_meta = structured[1] if structured else {}
-                code = structured[0] if structured else _extract_code(text)
+                # code = structured[0] if structured else _extract_code(text)
+                is_structured_json = False
+                try:
+                    _parsed = json.loads(text)
+                    if isinstance(_parsed, dict) and any(
+                            k in _parsed for k in ("code", "received_at", "receivedAt", "messages")
+                    ):
+                        is_structured_json = True
+                except Exception:
+                    pass
+
+                if structured:
+                    code = structured[0]
+                elif is_structured_json:
+                    code = None
+                else:
+                    code = _extract_code(text)
+
                 if mailbox_mismatch:
                     code = None
                 if code:
