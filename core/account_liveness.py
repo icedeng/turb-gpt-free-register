@@ -309,7 +309,13 @@ def _mfa_verify(session: BrowserSession, factor_id: str, code: str) -> dict:
     return resp.json()
 
 
-def _follow_continue_and_fetch(session: BrowserSession, continue_url: str, *, referer: str) -> dict:
+def _follow_continue_and_fetch(session: BrowserSession, continue_url: str,
+                               *,
+                               referer: str,
+                               email: str | None = None,
+                               email_source: str | None = None,
+                               _otp_handled: bool = False,
+                               ) -> dict:
     """完成 callback/session，并对 403 保留同会话 Cookie 做阶段内重试。
 
     callback 与 session 分开重试：callback 一旦成功就不重复消费 OAuth code；
@@ -317,9 +323,11 @@ def _follow_continue_and_fetch(session: BrowserSession, continue_url: str, *, re
     live_check_service 按既有策略换成独立直连会话完整兜底。
     """
     max_attempts = 3
+    otp_after_ts = time.time()
+    final_url = ""
     for attempt in range(1, max_attempts + 1):
         try:
-            follow_oauth_callback(session, continue_url, referer=referer)
+            final_url = follow_oauth_callback(session, continue_url, referer=referer)
             break
         except Exception as exc:
             if attempt >= max_attempts or not _is_retryable_network_error(exc):
@@ -332,6 +340,17 @@ def _follow_continue_and_fetch(session: BrowserSession, continue_url: str, *, re
                 attempt, max_attempts, delay, str(exc)[:200],
             )
             time.sleep(delay)
+
+    # 密码/MFA 后如果回调落点仍要求邮箱验证，直接等待服务端自动发出的 OTP
+    if "/email-verification" in str(final_url) and email and not _otp_handled:
+        logger.info("[查活] OAuth 回调落点要求二次邮箱验证，开始等待 OTP：%s", email)
+        return _login_via_email_otp(
+            session,
+            email,
+            max(0.0, otp_after_ts - 5.0),
+            email_source=email_source,
+            _otp_handled=True,
+        )
 
     for attempt in range(1, max_attempts + 1):
         try:
@@ -498,6 +517,7 @@ def _login_via_email_otp(
     email: str,
     otp_after_ts: float,
     email_source: str | None = None,
+    _otp_handled: bool = False,
 ) -> dict:
     """完成邮箱 OTP 登录，并跟随 OAuth callback 后拉取 ChatGPT session。"""
     validate_result = _validate_with_retry(
@@ -515,7 +535,14 @@ def _login_via_email_otp(
     if "about-you" in str(continue_url) or page_type in {"about_you", "about-you"}:
         raise RuntimeError(f"该邮箱登录后进入资料页，疑似不是完整已注册账号: page_type={page_type}, continue_url={continue_url}")
     logger.info("[查活] 邮箱 OTP 验证完成，开始跟随 OAuth callback")
-    return _follow_continue_and_fetch(session, continue_url, referer="https://auth.openai.com/email-verification")
+    return _follow_continue_and_fetch(
+        session,
+        continue_url,
+        referer="https://auth.openai.com/email-verification",
+        email=email,
+        email_source=email_source,
+        _otp_handled=True,
+    )
 
 
 def _login_via_password_or_otp(
@@ -562,6 +589,8 @@ def _login_via_password_or_otp(
             session,
             mfa_continue_url,
             referer=f"https://auth.openai.com/mfa-challenge/{factor_id}",
+            email=email,
+            email_source=email_source,
         )
 
     if "email-verification" in continue_url or page_type in {"email_verification", "email_otp_send"}:
@@ -575,7 +604,13 @@ def _login_via_password_or_otp(
 
     if continue_url:
         logger.info("[查活] 密码登录直接给出回调地址，继续完成回调：%s", email)
-        return _follow_continue_and_fetch(session, continue_url, referer="https://auth.openai.com/log-in/password")
+        return _follow_continue_and_fetch(
+            session,
+            continue_url,
+            referer="https://auth.openai.com/log-in/password",
+            email=email,
+            email_source=email_source,
+        )
 
     raise RuntimeError(f"密码登录成功但没有可用 continue_url: {password_result}")
 
