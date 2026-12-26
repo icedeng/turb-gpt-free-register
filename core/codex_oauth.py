@@ -1051,13 +1051,20 @@ def _is_email_otp_step(result: dict | None) -> bool:
 
 
 def _is_mfa_step(result: dict | None, continue_url: str = "") -> bool:
-    return "/mfa-challenge/" in str(continue_url or "").lower() or _result_has_any(
-        result,
-        "mfa-challenge",
-        "mfa_challenge",
-        "totp",
-        '"type":"mfa"',
-    )
+    url_l = str(continue_url or _extract_continue_url(result) or "").lower()
+    if "/mfa-challenge/" in url_l or "mfa-challenge" in url_l or "mfa_challenge" in url_l:
+        return True
+    page_type = _page_type(result).lower()
+    if page_type:
+        return page_type in {"mfa_challenge", "mfa-challenge", "mfa", "totp"}
+    # 仅在没有明确 page.type 时兜底检查，且排除 oai-client-auth-session 会话元数据干扰
+    if isinstance(result, dict):
+        cleaned = {
+            k: v for k, v in result.items()
+            if k not in ("oai-client-auth-session", "auth_session", "authSession")
+        }
+        return _result_has_any(cleaned, "mfa-challenge", "mfa_challenge", '"type":"mfa"')
+    return False
 
 
 def _is_phone_step(result: dict | None) -> bool:
