@@ -94,6 +94,12 @@ def main() -> None:
         raise SystemExit(2) from exc
 
     app = create_app(auth_code=args.auth_code)
+    try:
+        from core.platform_push_queue import start_pending_pushes
+        start_pending_pushes()
+    except Exception:
+        logger.exception("平台同步队列恢复失败")
+
     url = f"http://{'127.0.0.1' if args.host in ('0.0.0.0', '::') else args.host}:{args.port}"
     logger.info(f"WebUI 已启动：{url}")
     if is_generated_code():

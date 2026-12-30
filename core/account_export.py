@@ -603,7 +603,7 @@ def _enroll_totp(session: BrowserSession, access_token: str) -> tuple[str, str]:
     }
     # secret 仅在 enroll 返回一次；必须先落库再发激活请求。
     _checkpoint_totp(session, pending=session._pending_totp_enrollment)
-    logger.info(f"[2FA] TOTP secret 已获取: {secret[:4]}...{secret[-4:]}")
+    logger.info("[2FA] 已获取验证密钥")
     return secret, session_id
 
 
@@ -886,7 +886,7 @@ def setup_2fa(
     logger.info("[2FA] TOTP 激活完成")
 
     logger.info("=" * 60)
-    logger.info(f"✅ 2FA 设置完成! Secret: {secret[:4]}...{secret[-4:]}")
+    logger.info("[2FA] 设置完成")
     logger.info("=" * 60)
     return secret
 
@@ -951,6 +951,12 @@ def save_account_data(
         batch_dir=batch_dir,
     )
     logger.info("[Save] 账号及凭证已保存到 SQLite, id=%s, email=%s", row_id, email)
+
+    try:
+        from core.platform_push_service import enqueue_platform_push
+        enqueue_platform_push(email)
+    except Exception:
+        logger.exception("[Save] 提交平台同步任务失败，账号已保存")
 
     if auto_twofa is None:
         try:

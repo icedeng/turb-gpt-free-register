@@ -119,6 +119,12 @@ def _run_plan_check(
         if not db.update_account_plan_check(acc_id=account_id, result=result, expected_account=expected_account, expected_run_id=run_id):
             return {"ok": False, "error": "账号已删除或邮箱/AT 已变更，丢弃旧套餐结果"}
         if result.get("ok"):
+            if result.get("current_plan_type"):
+                try:
+                    from core.platform_push_service import enqueue_platform_push
+                    enqueue_platform_push(email)
+                except Exception:
+                    logger.exception("[Plan] 套餐已保存，提交平台同步任务失败")
             logger.info(
                 "[Plan] 后台查询成功: %s, plan=%s, plus_trial=%s, trigger=%s",
                 email,

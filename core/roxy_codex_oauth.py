@@ -11,7 +11,7 @@ from urllib.parse import urlparse
 from config import roxybrowser as _roxy_cfg
 from core.email_provider import wait_for_otp
 from core.humanize import delay as human_delay
-from core import sms_provider
+from core import phone_verifications, sms_provider
 from core.openai_auth import AccountUnusableError, detect_account_unusable_response_body
 from core.roxybrowser_client import RoxyBrowserClient
 from core import codex_oauth as _codex_proto
@@ -1207,7 +1207,7 @@ def _sleep_before_phone_retry(attempt: int, max_retries: int, *, prefix: str = "
     time.sleep(seconds)
 
 
-def _do_phone_verification_if_present(driver) -> None:
+def _do_phone_verification_if_present(driver, email: str = "") -> None:
     """如果页面要求手机号验证，则用当前 sms_provider 自动完成。"""
     provider = str(getattr(sms_provider._cfg, "SMS_PROVIDER", "") or "").strip().lower() if hasattr(sms_provider, "_cfg") else ""
     http = sms_provider._http()
@@ -1270,6 +1270,11 @@ def _do_phone_verification_if_present(driver) -> None:
                 logger.info("[Codex][Browser] 已提交手机 OTP，等待验证结果")
                 otp_outcome = _wait_after_phone_otp_submit(driver, timeout=25)
                 logger.info("[Codex][Browser] 手机 OTP 提交后状态：%s", otp_outcome)
+                if otp_outcome in ("callback", "left_phone_flow"):
+                    phone_verifications.record_verified_phone(
+                        email=email, phone=phone_fill.get("e164") or f"+{phone}",
+                        provider=provider, activation_id=activation_id,
+                    )
                 sms_provider.complete(activation_id, http)
                 return
             except Exception as exc:
@@ -1446,7 +1451,7 @@ def _run_roxy_codex_oauth_once(
         _fill_email_and_otp(driver, email, otp_provider, auth_url)
         human_delay("api")
         logger.info("[Codex][Browser] 检查是否需要手机号验证")
-        _do_phone_verification_if_present(driver)
+        _do_phone_verification_if_present(driver, email)
         logger.info("[Codex][Browser] 手机验证处理完成/无需处理，等待授权确认和 callback")
         callback_url = _finish_consent_workspace(driver)
         code = proto._extract_code(callback_url, state)

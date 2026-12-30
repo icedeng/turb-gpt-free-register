@@ -192,10 +192,15 @@ def _run_twofa(
         ):
             return {"ok": False, "status": "stopped", "error": "账号已删除或任务占位已变更，结果未写入"}
         try:
-            _append_log(email, f"[2FA] 完成：secret={secret[:4]}...{secret[-4:]}")
+            from core.platform_push_service import enqueue_platform_push
+            enqueue_platform_push(email)
+        except Exception:
+            logger.exception("[2FA] 提交平台同步任务失败，2FA 已保存")
+        try:
+            _append_log(email, "[2FA] 设置完成")
         except Exception:
             logger.warning("[2FA] 已保存成功结果，但完成日志写入失败", exc_info=True)
-        logger.info("[2FA] 完成：email=%s secret=%s...%s", email, secret[:4], secret[-4:])
+        logger.info("[2FA] 设置完成，account_id=%s", account_id)
         return {"ok": True, "status": "success", "totp_secret": secret, "message": "2FA 设置完成"}
     except Exception as exc:
         result = {"ok": False, "status": "failed", "error": f"{type(exc).__name__}: {str(exc)[:500]}"}

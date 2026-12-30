@@ -9,7 +9,7 @@ from urllib.parse import urlparse
 
 from config import browser_use as _cfg
 from config import roxybrowser as _roxy_cfg
-from core import sms_provider
+from core import phone_verifications, sms_provider
 from core import codex_oauth as _codex_proto
 from core.browser_use_client import BrowserUseClient
 from core.openai_auth import AccountUnusableError, detect_account_unusable_response_body
@@ -1348,7 +1348,7 @@ def _ensure_add_phone_form(page, *, reason: str = "") -> bool:
     logger.warning("[Codex][BrowserUse] 无法回到手机号输入页：%s", _current_state_for_log(page))
     return False
 
-def _do_phone_verification_if_present(page) -> None:
+def _do_phone_verification_if_present(page, email: str = "") -> None:
     # 给页面一点时间从邮箱 OTP 后跳到手机号页；没有就跳过。
     end = time.time() + 20
     while time.time() < end:
@@ -1401,6 +1401,11 @@ def _do_phone_verification_if_present(page) -> None:
             )
             outcome = _wait_after_phone_otp(page, timeout=30)
             logger.info("[Codex][BrowserUse] 手机 OTP 提交后状态：%s", outcome)
+            if outcome in ("accepted", "callback"):
+                phone_verifications.record_verified_phone(
+                    email=email, phone=phone_e164, provider=sms_provider._provider(),
+                    activation_id=activation_id,
+                )
             if outcome in ("accepted", "callback", "unknown"):
                 sms_provider.complete(activation_id, http)
                 return
@@ -1524,7 +1529,7 @@ def _run_browser_use_codex_oauth_once(email: str, otp_provider=None, proxy: str 
             dead_tracker = _install_account_dead_response_tracker(page)
 
             _fill_email_and_otp(page, email, otp_provider, auth_url, dead_tracker=dead_tracker)
-            _do_phone_verification_if_present(page)
+            _do_phone_verification_if_present(page, email)
             logger.info("[Codex][BrowserUse] 手机验证处理完成/无需处理，等待授权确认和 callback")
             _t_callback = _StepTimer("等待 consent/workspace/callback")
             callback_url = _finish_consent_workspace(context, page)

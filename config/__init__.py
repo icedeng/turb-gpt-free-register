@@ -213,6 +213,7 @@ _RELOADABLE_SUBMODULES = (
     "config.browser_use",
     "config.skyvern",
     "config.flow_trigger",
+    "config.platform_push",
     "config.codex",
     "config.extract_link",
     "config.sub2api",

@@ -224,11 +224,16 @@ def _ensure_sqlite() -> None:
                 CREATE INDEX IF NOT EXISTS idx_phone_verifications_phone
                     ON phone_verifications(phone);
             """)
-            # === phone_verifications 是 ice 新增的表，用于记录手机接码的 ===
+            # 保留原 REAL 列兼容旧数据；新订单的金额文本和带时区时间独立保存。
+            if 'cost_text' not in {r[1] for r in conn.execute('PRAGMA table_info(phone_verifications)')}:
+                conn.execute('BEGIN IMMEDIATE')
+                if 'cost_text' not in {r[1] for r in conn.execute('PRAGMA table_info(phone_verifications)')}:
+                    conn.execute('ALTER TABLE phone_verifications ADD COLUMN cost_text TEXT')
             # 旧批次日期字段默认为 NULL；持写锁后再查列，兼容多进程首次升级。
             columns = {row[1] for row in conn.execute("PRAGMA table_info(codex_batches)")}
             if not {"date_from", "date_to"} <= columns:
-                conn.execute("BEGIN IMMEDIATE")
+                if not conn.in_transaction:
+                    conn.execute("BEGIN IMMEDIATE")
                 columns = {row[1] for row in conn.execute("PRAGMA table_info(codex_batches)")}
                 for column in ("date_from", "date_to"):
                     if column not in columns:

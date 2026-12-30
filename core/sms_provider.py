@@ -612,7 +612,7 @@ def acquire_number(
             params, text = _request_smsbower_number(http, _smsbower_number_params(service, country))
             if params["action"] == "getNumberV2":
                 try:
-                    data = json.loads(text)
+                    data = json.loads(text, parse_float=str)
                 except Exception:
                     data = None
                 if isinstance(data, dict):
@@ -920,7 +920,7 @@ def set_status(activation_id: str, status: int, http: CurlSession | None = None)
 def complete(activation_id: str, http: CurlSession | None = None) -> None:
     """标记激活完成（status=6）。失败只告警不抛，避免影响主流程。"""
     # 接码的手机记录
-    phone_verifications.clear_activation_meta(activation_id)
+    phone_verifications.clear_activation_meta(activation_id, provider=_provider())
 
     if activation_id.startswith("local:"):
         return
@@ -1036,7 +1036,7 @@ def cancel(activation_id: str, http: CurlSession | None = None, background: bool
     失败只告警不抛，不影响主流程。
     """
     # 接码的手机记录
-    phone_verifications.clear_activation_meta(activation_id)
+    phone_verifications.clear_activation_meta(activation_id, provider=_provider())
 
     if activation_id.startswith("local:"):
         record_failure(activation_id, "号码验证取消或中断")

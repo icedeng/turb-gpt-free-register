@@ -866,6 +866,12 @@ def main():
         logger.info(f"[批量] 并发线程数 {args.workers} 大于目标数量，已按 {args.count} 个任务执行")
         args.workers = args.count
 
+    try:
+        from core.platform_push_queue import start_pending_pushes
+        start_pending_pushes()
+    except Exception:
+        logger.exception("平台同步队列恢复失败")
+
     if args.workers > 1:
         batch_dir = create_batch_archive_dir(args.count, args.workers)
         logger.info("[批量] 账号数据将直接写入 SQLite")
