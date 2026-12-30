@@ -36,7 +36,11 @@
     {% if not enabled %}<span>同步未开启，仅供查看</span>
     {% elif not emails %}<button data-action="scan">扫描历史订单</button>{% endif %}
   </header>
-  <p>再次推送只补充该订单或套餐的缺失资料，不换绑、不发送登录凭据。人工核账仅更新本地状态。</p>
+  {% if emails %}
+  <p>可逐条再次推送或重试补缺。再次推送使用 merge 模式补充该订单、套餐及缺失的账号凭据（密码、2FA、取件地址），不换绑、不覆盖平台已有值。人工核账仅更新本地状态。</p>
+  {% else %}
+  <p>再次推送使用 merge 模式补充该订单、套餐及缺失的账号凭据（密码、2FA、取件地址），不换绑、不覆盖平台已有值。人工核账仅更新本地状态。</p>
+  {% endif %}
   <form id="reviewFilters" action="{{ url_for('platform_reviews') }}" method="{{ 'post' if emails else 'get' }}">
     <input type="hidden" name="emails" value="{{ emails|join('\n') }}" {% if not emails %}disabled{% endif %}>
     <select name="state" aria-label="任务状态">
@@ -78,7 +82,7 @@
           <td>{{ row.updated_at[:19]|replace('T',' ') }}{{ ' UTC' if row.updated_at.endswith('+00:00') else '' }}</td>
           <td>
             {% if enabled and row.state=='done' %}
-              <button data-action="{{ 'resend_business' if emails else 'resend' }}" data-id="{{ row.id }}" data-count="{{ row.resend_count }}">再次推送</button>
+              <button data-action="resend" data-id="{{ row.id }}" data-count="{{ row.resend_count }}">再次推送</button>
             {% elif enabled and row.state=='review' %}
               {% if not row.confirmed and row.reason not in ('prior_order', 'historical_order') %}<button data-action="{{ 'retry_business' if emails else 'retry' }}" data-id="{{ row.id }}">重试补缺</button>{% endif %}
               <button data-action="reconcile" data-id="{{ row.id }}">已人工核账</button>

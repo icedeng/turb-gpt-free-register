@@ -103,7 +103,7 @@ def register_platform_review_routes(app):
                 count = data.get('resend_count')
                 if type(count) is not int or not 0 <= count < 2**63 - 1:
                     return jsonify(ok=False, error='推送次数无效，请刷新列表'), 400
-                queue.resend_platform_task(task_id, count, business_only=action == 'resend_business')
+                queue.resend_platform_task(task_id, count, business_only=False)
                 return jsonify(ok=True, queued=True), 202
             queue.review_platform_task(task_id, reconciled=action == 'reconcile',
                 merge_only=action in ('retry', 'retry_business'), business_only=action == 'retry_business')

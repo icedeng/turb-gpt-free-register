@@ -40,6 +40,21 @@ def _event_time(value: str | None) -> str | None:
     except (ValueError, OverflowError, OSError):
         return None
 
+def _normalize_email_url(value: str | None) -> str | None:
+    """仅接受邮箱池维护的有效 HTTP/HTTPS 取件地址；为空或无效时返回 None（调用方省略）。"""
+    if not isinstance(value, str):
+        return None
+    url = value.strip()
+    if url.startswith("-"):
+        candidate = url.lstrip("-")
+        if candidate.lower().startswith(("http://", "https://")):
+            url = candidate
+    if not url or len(url) > 4096 or len(url.splitlines()) != 1:
+        return None
+    parsed = urlsplit(url)
+    if parsed.scheme not in ("http", "https") or not parsed.hostname:
+        return None
+    return url
 
 def _phone_fields(row: dict) -> dict:
     """只发送指定订单的业务字段。没有记录时不推断解绑，也不填零费用。"""
@@ -87,7 +102,7 @@ def _plan_name(value) -> str | None:
 
 
 def push_business_task(task: dict) -> dict:
-    """历史补录、复核与跳过待复核项的后续任务只读取订单或套餐。"""
+    """处理历史补录和复核任务，按本轮发送范围读取资料。"""
     def skipped(reason):
         return {"ok": False, "status": "skipped", "reason": reason}
 
@@ -98,12 +113,53 @@ def push_business_task(task: dict) -> dict:
     if business_only and task['confirmed_order']:
         return skipped('binding_review')
     with closing(db.get_sqlite_conn()) as conn:
-        accounts = conn.execute("""
-            SELECT id, archived, CASE WHEN ? IS NULL AND json_valid(payload) THEN
-                COALESCE(NULLIF(trim(json_extract(payload, '$.current_plan_type')), ''),
-                         json_extract(payload, '$.plan_type')) END AS plan_type
-            FROM accounts WHERE account_email_lower(email)=? ORDER BY id LIMIT 2
-        """, (phone_id, email)).fetchall()
+        if business_only:
+            account_sql = """
+                SELECT id, archived,
+                       CASE WHEN ? IS NULL AND json_valid(payload) THEN
+                           COALESCE(NULLIF(trim(json_extract(payload, '$.current_plan_type')), ''),
+                                    json_extract(payload, '$.plan_type'))
+                       END AS plan_type
+                FROM accounts WHERE account_email_lower(email)=? ORDER BY id LIMIT 2
+            """
+        else:
+            account_sql = """
+                    SELECT id, archived,
+                           CASE WHEN ? IS NULL AND json_valid(payload) THEN
+                               COALESCE(NULLIF(trim(json_extract(payload, '$.current_plan_type')), ''),
+                                        json_extract(payload, '$.plan_type'))
+                           END AS plan_type,
+                           CASE WHEN json_valid(payload) THEN
+                               (length(trim(COALESCE(json_extract(payload, '$.totp_secret'), ''))) > 0
+                                AND CASE COALESCE(json_extract(payload, '$.totp_setup_status'), '')
+                                    WHEN 'success' THEN json_extract(payload, '$.totp_setup_ok') = 1
+                                    WHEN '' THEN CASE
+                                        WHEN json_valid(json_extract(payload, '$.extra_json'))
+                                        THEN json_extract(json_extract(payload, '$.extra_json'),
+                                                          '$.pending_totp_enrollment') IS NULL
+                                        ELSE 1 END
+                                    ELSE 0 END)
+                           ELSE 0 END AS twofa_ready,
+                           CASE WHEN json_valid(payload) THEN
+                               COALESCE(
+                                   CASE WHEN json_valid(json_extract(payload, '$.extra_json'))
+                                        THEN NULLIF(json_extract(json_extract(payload, '$.extra_json'),
+                                                                 '$.registration_password'), '')
+                                        ELSE NULL END,
+                                   NULLIF(json_extract(payload, '$.registration_password'), '')
+                               )
+                           END AS account_password,
+                           CASE WHEN json_valid(payload) THEN
+                               NULLIF(trim(COALESCE(json_extract(payload, '$.totp_secret'), '')), '')
+                           END AS totp_secret,
+                           (SELECT json_extract(ep.payload, '$.code_url')
+                            FROM email_pool ep
+                            WHERE ep.source = 'generic_api'
+                              AND account_email_lower(ep.email) = account_email_lower(accounts.email)
+                            ORDER BY ep.id LIMIT 1) AS email_url
+                    FROM accounts WHERE account_email_lower(email)=? ORDER BY id LIMIT 2
+                """
+        accounts = conn.execute(account_sql, (phone_id, email)).fetchall()
         if not accounts:
             return skipped('account_not_found')
         account = accounts[0]
@@ -153,9 +209,18 @@ def push_business_task(task: dict) -> dict:
             deduplicate=True, duplicate_action='merge', **fields,
         )
     return push_account_metadata(
-        email, business_id=str(account['id']), task=task, from_local=True, deduplicate=True,
-        duplicate_action='update' if confirmed else 'merge', new_binding=bool(confirmed),
-        registration_source=task['original_source'] if confirmed else None, **fields,
+        email,
+        business_id=str(account['id']),
+        task=task,
+        from_local=True,
+        deduplicate=True,
+        duplicate_action='update' if confirmed else 'merge',
+        new_binding=bool(confirmed),
+        registration_source=task['original_source'] if confirmed else None,
+        password=None if confirmed else (account['account_password'] or None),
+        secret=None if confirmed else (account['totp_secret'] if account['twofa_ready'] else None),
+        email_url=None if confirmed else _normalize_email_url(account['email_url']),
+        **fields,
     )
 
 
@@ -174,6 +239,8 @@ def push_account_by_email(email: str, *, automatic: bool = False, task: dict | N
         raise ValueError("本地未找到该邮箱对应的账号")
     if task and task['account_id'] is not None and task['account_id'] != row['account_id']:
         return {"ok": False, "status": "skipped", "reason": "account_changed"}
+    if automatic and not row["twofa_ready"]:
+        return {"ok": False, "status": "skipped", "reason": "twofa_not_ready"}
 
     if row["archived"]:
         return {"ok": False, "status": "skipped", "reason": "local_archived"}
@@ -198,6 +265,9 @@ def push_account_by_email(email: str, *, automatic: bool = False, task: dict | N
         business_id=str(row["account_id"]),
         duplicate_action="update" if confirmed else "merge",
         registration_source=task['original_source'] if confirmed else None,
+        password=None if confirmed else (row["account_password"] or None),
+        secret=None if confirmed else (row["totp_secret"] if row["twofa_ready"] else None),
+        email_url=None if confirmed else _normalize_email_url(row["email_url"]),
         new_binding=bool(confirmed),
         task=task,
         plan=plan,
@@ -229,6 +299,9 @@ def push_account_metadata(
     *,
     duplicate_action: str = "merge",
     registration_source: str | None = None,
+    password: str | None = None,
+    secret: str | None = None,
+    email_url: str | None = None,
     task: dict | None = None,
     plan: str | None = None,
     phone_bound: bool | None = None,
@@ -282,8 +355,10 @@ def push_account_metadata(
     email = email.strip().lower()
     if not email or len(email) > 254 or "----" in email or len(email.splitlines()) != 1:
         raise ValueError("邮箱须为最多 254 字符的单行文本，不能包含 ----")
-    if duplicate_action not in ("merge", "update"):
-        raise ValueError("duplicate_action 须为 merge 或 update")
+    if duplicate_action not in ("skip", "merge", "update"):
+        raise ValueError("duplicate_action 须为 skip、merge 或 update")
+    if duplicate_action == "skip" and (password is None or secret is None):
+        raise ValueError("skip 模式必须提交 password 和 secret")
     if duplicate_action == "update" and not registration_source:
         raise ValueError("更新时必须明确提交平台原注册来源或要更正的注册来源")
     if phone_bound is False and duplicate_action != "update":
@@ -315,6 +390,31 @@ def push_account_metadata(
         if not isinstance(value, str) or not 1 <= len(value.strip()) <= limit:
             raise ValueError(f"{key} 须为 1 至 {limit} 个字符")
         payload[key] = value.strip()
+
+        # 校验并写入 password（保留首尾空格）、secret、email_url
+    if password is not None:
+        if (not isinstance(password, str) or not password or len(password) > 4096
+                or "----" in password or "\n" in password or "\r" in password):
+            raise ValueError("password 须为 1 至 4096 字符的单行文本，不能包含 ----")
+        payload["password"] = password
+    if secret is not None:
+        if not isinstance(secret, str):
+            raise ValueError("secret 须为字符串")
+        cleaned_secret = secret.strip()
+        if (not cleaned_secret or len(cleaned_secret) > 512 or "----" in cleaned_secret
+                or len(secret.splitlines()) != 1
+                or cleaned_secret.startswith("-") or cleaned_secret.endswith("-")):
+            raise ValueError("secret 须为 1 至 512 字符的单行文本，不能包含 ----，且两端不能有连字符")
+        payload["secret"] = cleaned_secret
+    if email_url is not None:
+        if not isinstance(email_url, str):
+            raise ValueError("email_url 须为字符串")
+        if email_url.strip():
+            normalized_url = _normalize_email_url(email_url)
+            if not normalized_url:
+                raise ValueError("email_url 须为最多 4096 字符的有效 HTTP/HTTPS 地址")
+            payload["email_url"] = normalized_url
+
 
     # 版本和业务发生时间可用于平台的更新顺序检查。版本 0 有效，不能用真假判断。
     # Python 的 bool 是 int 的子类，这里用 type 精确判断，避免把 True 当作版本 1。
@@ -449,6 +549,28 @@ def _get_push_metadata(email: str, phone_id: int | None = None) -> dict | None:
     with closing(db.get_sqlite_conn()) as conn:
         row = conn.execute("""
             SELECT a.id AS account_id, a.archived, COALESCE(NULLIF(a.updated_at, ''), a.created_at) AS account_updated_at,
+                   (length(trim(COALESCE(json_extract(a.payload, '$.totp_secret'), ''))) > 0
+                    AND CASE COALESCE(json_extract(a.payload, '$.totp_setup_status'), '')
+                        WHEN 'success' THEN json_extract(a.payload, '$.totp_setup_ok') = 1
+                        WHEN '' THEN CASE
+                            WHEN json_valid(json_extract(a.payload, '$.extra_json'))
+                            THEN json_extract(json_extract(a.payload, '$.extra_json'),
+                                              '$.pending_totp_enrollment') IS NULL
+                            ELSE 1 END
+                        ELSE 0 END) AS twofa_ready,
+                   COALESCE(
+                       CASE WHEN json_valid(json_extract(a.payload, '$.extra_json'))
+                            THEN NULLIF(json_extract(json_extract(a.payload, '$.extra_json'),
+                                                     '$.registration_password'), '')
+                            ELSE NULL END,
+                       NULLIF(json_extract(a.payload, '$.registration_password'), '')
+                   ) AS account_password,
+                   NULLIF(trim(COALESCE(json_extract(a.payload, '$.totp_secret'), '')), '') AS totp_secret,
+                   (SELECT json_extract(ep.payload, '$.code_url')
+                    FROM email_pool ep
+                    WHERE ep.source = 'generic_api'
+                      AND account_email_lower(ep.email) = account_email_lower(a.email)
+                    ORDER BY ep.id LIMIT 1) AS email_url,
                    COALESCE(NULLIF(trim(json_extract(a.payload, '$.current_plan_type')), ''),
                             json_extract(a.payload, '$.plan_type')) AS plan_type,
                    p.phone AS phone_number, p.provider AS phone_channel,
