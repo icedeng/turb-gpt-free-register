@@ -94,6 +94,9 @@ def push_business_task(task: dict) -> dict:
     email, phone_id = task['email'], task['phone_id']
     if not email:
         return skipped('binding_incomplete')
+    business_only = task.get('business_only', False)
+    if business_only and task['confirmed_order']:
+        return skipped('binding_review')
     with closing(db.get_sqlite_conn()) as conn:
         accounts = conn.execute("""
             SELECT id, archived, CASE WHEN ? IS NULL AND json_valid(payload) THEN
@@ -144,6 +147,11 @@ def push_business_task(task: dict) -> dict:
                     if not stamp or datetime.fromisoformat(stamp) >= current:
                         return skipped('historical_order')
 
+    if business_only:
+        return push_account_metadata(
+            email, business_id=str(account['id']), task=task, from_local=True,
+            deduplicate=True, duplicate_action='merge', **fields,
+        )
     return push_account_metadata(
         email, business_id=str(account['id']), task=task, from_local=True, deduplicate=True,
         duplicate_action='update' if confirmed else 'merge', new_binding=bool(confirmed),
