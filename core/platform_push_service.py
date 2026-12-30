@@ -135,7 +135,7 @@ def push_business_task(task: dict) -> dict:
                     (phone_id, fields['phone_channel'], fields['phone_order_id'])).fetchone():
                 return skipped('duplicate_order')
             # 旧单不能作为当前绑定写入。保留复核记录，不自动改成换绑。
-            if task['kind'] == 'history':
+            if task['kind'] == 'history' or task.get('resend_count'):
                 # 导入顺序不一定等于绑定顺序。仅有一笔明确最新的订单才可自动补缺。
                 current = datetime.fromisoformat(fields['phone_bound_at'])
                 for other in conn.execute("""SELECT created_at FROM phone_verifications
@@ -395,6 +395,7 @@ def _ensure_platform_push_logs(conn: sqlite3.Connection) -> None:
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             account_id INTEGER,
             task_id INTEGER,
+            resend_count INTEGER NOT NULL DEFAULT 0,
             sent_plan TEXT,
             email TEXT NOT NULL COLLATE NOCASE,
             source TEXT NOT NULL,
@@ -422,6 +423,7 @@ def _ensure_platform_push_logs(conn: sqlite3.Connection) -> None:
     existing = {row[1] for row in conn.execute("PRAGMA table_info(platform_push_logs)")}
     for name, kind in (
         ("task_id", "INTEGER"), ("sent_plan", "TEXT"),
+        ("resend_count", "INTEGER NOT NULL DEFAULT 0"),
         ("payload_hash", "TEXT"), ("target_hash", "TEXT"),
         ("source_version", "INTEGER"), ("occurred_at", "TEXT"),
         ("retryable", "INTEGER"), ("binding_key", "TEXT"), ("binding_time", "TEXT"),
@@ -537,6 +539,7 @@ def _start_log(
     email, source = payload["email"], payload["source"]
     # 按邮箱同步时只比较业务内容。账号表 updated_at 单独变化不触发重发。
     task_id = task["id"] if task else None
+    resend_count = task.get('resend_count', 0) if task else 0
     ignored = {"request_id", "occurred_at", "source_version"} if from_local else {"request_id"}
     target = _digest(base, cfg.GPT_ASSET_REGISTRATION_SOURCE.strip() if task else payload["registration_source"])
     binding = None
@@ -552,14 +555,16 @@ def _start_log(
             if not conn.execute("SELECT 1 FROM platform_push_tasks WHERE id=? AND lease=? AND state='running'",
                                 (task_id, task['lease'])).fetchone():
                 return None, 'busy'
+            # 同一轮的超时、租约恢复仍复用原请求。手动再次推送开启新的一轮。
             prior = conn.execute(f"""SELECT *, {_ACCEPTED} AS accepted FROM platform_push_logs
-                WHERE task_id=? ORDER BY id DESC LIMIT 1""", (task_id,)).fetchone()
+                WHERE task_id=? AND resend_count=? ORDER BY id DESC LIMIT 1""",
+                (task_id, resend_count)).fetchone()
             if (prior and prior['status'] == 'failed' and not prior['retryable']
                     and task['reason'] != 'reviewed'):
                 return None, prior['reason'] or 'failed'
             if prior and prior['accepted']:
                 return None, 'already_synced'
-            if task.get('kind') == 'history' and not prior and binding:
+            if task.get('kind') == 'history' and not prior and binding and not resend_count:
                 # 旧日志可能早于队列表。已发送过的有价订单不再自动重发，
                 # 仅凭日志无法确认远端的实际金额和当前归属。
                 if conn.execute(f"""SELECT 1 FROM platform_push_logs WHERE target_hash=?
@@ -596,7 +601,7 @@ def _start_log(
                     return None, 'retry_data_changed'
                 retry = prior
             elif latest and latest["payload_hash"] == digest:
-                if deduplicate and latest["accepted"]:
+                if deduplicate and latest["accepted"] and not resend_count:
                     return None, "already_synced"
                 if deduplicate and latest["http_status"] == 409 and not (task and task['reason'] == 'reviewed'):
                     return None, latest['reason'] or 'conflict'
@@ -613,19 +618,20 @@ def _start_log(
         cur = conn.execute("""
             INSERT INTO platform_push_logs(
                 account_id, email, source, request_id, payload_hash, retry_count, created_at,
-                target_hash, source_version, occurred_at, binding_key, binding_time, binding_priced, new_binding, task_id, sent_plan
+                target_hash, source_version, occurred_at, binding_key, binding_time, binding_priced, new_binding,
+                task_id, sent_plan, resend_count
             )
             VALUES (
                 (SELECT id FROM accounts WHERE account_email_lower(email)=? ORDER BY id LIMIT 1),
                 ?, ?, ?, ?,
                 (SELECT COALESCE(MAX(retry_count) + 1, 0) FROM platform_push_logs
                  WHERE source=? AND request_id=?),
-                ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+                ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
             )
         """, (email, email, source, request_id, digest, source, request_id, db.get_now(),
               target, payload.get("source_version"), payload.get("occurred_at"), binding,
               payload.get("phone_bound_at"), int("phone_cost" in payload), int(bool(payload.get("new_binding"))),
-              task_id, payload.get("plan")))
+              task_id, payload.get("plan"), resend_count))
         return int(cur.lastrowid), None
 
 

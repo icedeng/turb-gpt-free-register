@@ -36,10 +36,16 @@ def _ensure_queue(conn):
         phone_id INTEGER, account_id INTEGER, notified INTEGER NOT NULL DEFAULT 0, state TEXT NOT NULL DEFAULT 'pending', reason TEXT,
         due REAL NOT NULL DEFAULT 0, lease TEXT, retries INTEGER NOT NULL DEFAULT 0,
         original_source TEXT, confirmed_order TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
-        kind TEXT NOT NULL DEFAULT 'normal',
+        kind TEXT NOT NULL DEFAULT 'normal', resend_count INTEGER NOT NULL DEFAULT 0,
+        business_only INTEGER NOT NULL DEFAULT 0,
         UNIQUE(scope, phone_id))''')
-    if 'kind' not in {r[1] for r in conn.execute('PRAGMA table_info(platform_push_tasks)')}:
+    columns = {r[1] for r in conn.execute('PRAGMA table_info(platform_push_tasks)')}
+    if 'kind' not in columns:
         conn.execute("ALTER TABLE platform_push_tasks ADD COLUMN kind TEXT NOT NULL DEFAULT 'normal'")
+    if 'resend_count' not in columns:
+        conn.execute("ALTER TABLE platform_push_tasks ADD COLUMN resend_count INTEGER NOT NULL DEFAULT 0")
+    if 'business_only' not in columns:
+        conn.execute("ALTER TABLE platform_push_tasks ADD COLUMN business_only INTEGER NOT NULL DEFAULT 0")
     conn.execute('''CREATE INDEX IF NOT EXISTS idx_platform_push_tasks_active
         ON platform_push_tasks(scope,email,id) WHERE state IN ('running','pending','waiting')''')
     conn.execute("""CREATE INDEX IF NOT EXISTS idx_platform_push_tasks_review
@@ -249,8 +255,32 @@ def start_pending_pushes(email: str = '', *, recover_history: bool = True):
         _submit(row['email'])
 
 
+def resend_platform_task(task_id: int, expected_count: int, *, business_only: bool = False) -> None:
+    """复用已完成任务的订单唯一键，每次主动重发单独记录请求和重试。"""
+    if not cfg.GPT_ASSET_PUSH_ENABLED:
+        raise ValueError('平台同步未开启')
+    db.ensure_sqlite()
+    with closing(db.get_sqlite_conn()) as conn, conn:
+        conn.execute('BEGIN IMMEDIATE')
+        _ensure_queue(conn)
+        # 比较页面上的轮次，防止另一窗口在任务迅速完成后重复提交。
+        row = conn.execute("""SELECT email FROM platform_push_tasks
+            WHERE id=? AND scope=? AND state='done' AND resend_count=?""",
+            (task_id, scope(), expected_count)).fetchone()
+        if not row:
+            raise ValueError('任务状态已变化或已再次入队，请刷新列表')
+        # 发送范围独立于历史类型和失败原因，超时重试或重启后仍沿用本轮选择。
+        conn.execute("""UPDATE platform_push_tasks SET state='pending',reason='resend',
+            kind=CASE WHEN kind='history' THEN kind ELSE 'business' END,
+            business_only=?, resend_count=resend_count+1, confirmed_order=NULL, original_source=NULL,
+            lease=NULL, retries=0, notified=0, due=0, updated_at=? WHERE id=?""",
+            (business_only, db.get_now(), task_id))
+    # 持久化后再唤醒。线程池忙时仍由定时轮询接续。
+    start_pending_pushes(row['email'])
+
+
 def review_platform_task(task_id: int, *, original_source: str = '', new_order_id: str = '',
-                         reconciled: bool = False, merge_only: bool = False):
+                         reconciled: bool = False, merge_only: bool = False, business_only: bool = False):
     """人工核对后重新提交；明确指定原注册来源及订单号才允许登记换绑。"""
     if not cfg.GPT_ASSET_PUSH_ENABLED:
         raise ValueError('平台同步未开启')
@@ -267,8 +297,10 @@ def review_platform_task(task_id: int, *, original_source: str = '', new_order_i
                            (task_id, scope())).fetchone()
         if not row:
             raise ValueError('当前平台没有该待复核任务')
-        if merge_only and (row['confirmed_order'] or new_order_id):
+        if (merge_only or business_only) and (row['confirmed_order'] or new_order_id):
             raise ValueError('已确认的换绑任务不能作为普通补录重试')
+        if business_only and row['reason'] in ('prior_order', 'historical_order'):
+            raise ValueError('该订单需要人工核账')
         if row['kind'] == 'history' and new_order_id:
             raise ValueError('历史补录仅允许补缺，不能登记换绑')
         if row['confirmed_order'] and new_order_id and (row['confirmed_order'] != new_order_id or
@@ -290,8 +322,9 @@ def review_platform_task(task_id: int, *, original_source: str = '', new_order_i
         else:
             conn.execute("""UPDATE platform_push_tasks SET state='pending',reason='reviewed',due=0,retries=0,updated_at=?,
                 kind=CASE WHEN kind='history' THEN kind ELSE 'business' END,
+                business_only=?,
                 original_source=COALESCE(?,original_source),confirmed_order=COALESCE(?,confirmed_order)
-                WHERE id=?""", (db.get_now(), original_source or None, new_order_id or None, task_id))
+                WHERE id=?""", (db.get_now(), business_only, original_source or None, new_order_id or None, task_id))
     if reconciled:
         return {'accepted': True, 'state': 'reconciled'}
     return start_pending_pushes(row['email'])

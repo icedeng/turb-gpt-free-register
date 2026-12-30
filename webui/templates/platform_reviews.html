@@ -6,8 +6,9 @@
   <title>平台同步复核</title>
   <style>
     *{box-sizing:border-box}
-    body{margin:0;background:#f5f7fb;color:#18283d;font:14px/1.6 system-ui,sans-serif}
-    main{max-width:1350px;margin:auto;padding:30px 4vw}
+    body{--line:#ced8e6;--surface:white;--text:#18283d;--muted:#5b6b81;--blue:#165abd;
+      margin:0;background:#f5f7fb;color:var(--text);font:14px/1.6 system-ui,sans-serif}
+    main{max-width:1560px;margin:auto;padding:30px 3vw}
     header,form,footer{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
     header,footer{justify-content:space-between}
     h1{font-size:24px;margin:14px 0 0}
@@ -18,7 +19,10 @@
     .primary{background:#185bbb;color:white;border-color:#185bbb}.primary:hover{background:#13498f}
     section{overflow:auto;background:white;border:1px solid #dde4ef;border-radius:12px;margin:18px 0}
     table{border-collapse:collapse;width:100%;text-align:left;white-space:nowrap;font-variant-numeric:tabular-nums}
-    th,td{padding:13px 16px;border-bottom:1px solid #e8edf4}th{background:#f9fbfe;color:#45556b}
+    th,td{padding:13px 12px;border-bottom:1px solid #e8edf4}th{background:#f9fbfe;color:#45556b}
+    .email{min-width:170px;max-width:280px;white-space:normal;overflow-wrap:anywhere}
+    #notice{color:#08765c}
+    #emailSearchResults{margin-top:10px}
     tr:last-child td{border:0}td button{padding:4px 10px}
     .review{color:#a45400}.done,.reconciled{color:#08765c}.empty{text-align:center;padding:50px;color:#64748b}
     footer a{margin-left:16px}
@@ -29,39 +33,60 @@
   <a href="/">← 返回控制台</a>
   <header>
     <h1>平台同步复核</h1>
-    {% if enabled %}<button data-action="scan">扫描历史订单</button>{% else %}<span>同步未开启，仅供查看</span>{% endif %}
+    {% if not enabled %}<span>同步未开启，仅供查看</span>
+    {% elif not emails %}<button data-action="scan">扫描历史订单</button>{% endif %}
   </header>
-  <p>待复核任务不影响后续订单和套餐。历史补录只补缺，金额以平台账单为准。人工核账仅更新本地状态。</p>
-  <form>
+  <p>再次推送只补充该订单或套餐的缺失资料，不换绑、不发送登录凭据。人工核账仅更新本地状态。</p>
+  <form id="reviewFilters" action="{{ url_for('platform_reviews') }}" method="{{ 'post' if emails else 'get' }}">
+    <input type="hidden" name="emails" value="{{ emails|join('\n') }}" {% if not emails %}disabled{% endif %}>
     <select name="state" aria-label="任务状态">
       {% for key,label in states.items() %}<option value="{{ key }}" {% if state==key %}selected{% endif %}>{{ label }}</option>{% endfor %}
     </select>
-    <input name="q" value="{{ query }}" placeholder="完整订单号、邮箱或账号 ID" maxlength="100" size="26" aria-label="查询条件">
+    <input name="q" value="{{ query }}" placeholder="完整订单号、邮箱或账号 ID" maxlength="254" size="26" aria-label="查询条件">
     <label><input type="checkbox" name="history" value="1" {% if history %}checked{% endif %}> 仅历史补录</label>
     <button class="primary">查询</button>
     <a href="/platform-reviews">重置</a>
+    <span role="status" id="notice"></span>
   </form>
+  {% with email_search_hint='在当前平台的同步记录中精确匹配邮箱，保留其他筛选条件。' %}
+    {% include 'modules/account_search/dialog.html' %}
+  {% endwith %}
+  {% if emails %}
+    <div id="emailSearchResults">
+      <div class="es-summary">
+        <button type="button" class="es-clear" aria-label="清除批量邮箱筛选">批量邮箱 {{ emails|length }} 条 ×</button>
+        <span role="status">有同步记录 {{ emails|length - missing|length }} · 未匹配 {{ missing|length }} · 当前筛选 {{ total }} 条</span>
+        <button id="refreshResults" form="reviewFilters" name="page" value="{{ page }}">刷新结果</button>
+      </div>
+      {% if missing %}
+        <details><summary>查看未匹配邮箱</summary><pre>{{ missing|join('\n') }}</pre></details>
+      {% endif %}
+    </div>
+  {% endif %}
   <section>
     <table>
-      <thead><tr><th>任务 / 账号 ID</th><th>类型 / 渠道</th><th>订单号 / 绑定时间</th><th>本地原价</th><th>状态 / 原因</th><th>最后更新</th><th>操作</th></tr></thead>
+      <thead><tr><th>任务 / 账号 ID</th><th>邮箱</th><th>类型 / 渠道</th><th>订单号 / 绑定时间</th><th>本地原价</th><th>状态 / 原因</th><th>最后更新</th><th>操作</th></tr></thead>
       <tbody>
       {% for row in rows %}
         <tr>
           <td>#{{ row.id }}<small>账号 {{ row.account_id or '未关联' }}</small></td>
+          <td class="email">{{ row.email or '—' }}</td>
           <td>{{ '历史补录' if row.kind=='history' else ('手机订单' if row.phone_id else '套餐') }}<small>{{ row.provider or '' }}</small></td>
           <td>{{ row.activation_id or '—' }}<small>{{ row.bound_at or '' }}</small></td>
           <td>{% if row.cost is not none %}{{ row.cost }} {{ 'USD' if row.provider|trim|lower=='smsbower' else '币种未知' }}{% else %}—{% endif %}</td>
           <td class="{{ row.state }}">{{ states.get(row.state,row.state) }}<small>{{ reasons.get(row.reason,row.reason or '') }}</small></td>
           <td>{{ row.updated_at[:19]|replace('T',' ') }}{{ ' UTC' if row.updated_at.endswith('+00:00') else '' }}</td>
           <td>
-            {% if enabled and row.state=='review' %}
-              {% if not row.confirmed and row.reason not in ('prior_order', 'historical_order') %}<button data-action="retry" data-id="{{ row.id }}">重试补缺</button>{% endif %}
+            {% if enabled and row.state=='done' %}
+              <button data-action="{{ 'resend_business' if emails else 'resend' }}" data-id="{{ row.id }}" data-count="{{ row.resend_count }}">再次推送</button>
+            {% elif enabled and row.state=='review' %}
+              {% if not row.confirmed and row.reason not in ('prior_order', 'historical_order') %}<button data-action="{{ 'retry_business' if emails else 'retry' }}" data-id="{{ row.id }}">重试补缺</button>{% endif %}
               <button data-action="reconcile" data-id="{{ row.id }}">已人工核账</button>
             {% else %}—{% endif %}
           </td>
         </tr>
       {% else %}
-        <tr><td class="empty" colspan="7">当前条件下没有任务</td></tr>
+        <tr><td class="empty" colspan="8">当前条件下没有任务</td></tr>
       {% endfor %}
       </tbody>
     </table>
@@ -70,33 +95,62 @@
     <span>共 {{ total }} 条 · 第 {{ page }} / {{ pages }} 页</span>
     <div>
       {% for target,label in [(page-1,'上一页'),(page+1,'下一页')] %}
-        {% if 1 <= target <= pages %}<a href="{{ url_for('platform_reviews',page=target,state=state,q=query,history=1 if history else 0) }}">{{ label }}</a>{% endif %}
+        {% if 1 <= target <= pages %}
+          {% if emails %}<button form="reviewFilters" name="page" value="{{ target }}">{{ label }}</button>
+          {% else %}<a href="{{ url_for('platform_reviews',page=target,state=state,q=query,history=1 if history else 0) }}">{{ label }}</a>{% endif %}
+        {% endif %}
       {% endfor %}
     </div>
   </footer>
 </main>
 <script>
+  const filters = document.getElementById('reviewFilters');
+  const emailList = filters.elements.namedItem('emails');
+  const searchButton = document.getElementById('emailSearchOpen');
+  filters.elements.namedItem('q').after(searchButton);
+  searchButton.hidden = false;
+  function filterByEmails(emails) {
+    emailList.value = emails.join('\n');
+    emailList.disabled = !emails.length;
+    filters.method = emails.length ? 'post' : 'get';
+    filters.requestSubmit();
+  }
+  bindEmailSearchDialog(searchButton, () => emailList.value.split(/\r?\n/).filter(Boolean), filterByEmails);
+  document.querySelector('#emailSearchResults .es-clear')?.addEventListener('click', () => filterByEmails([]));
+
   for (const button of document.querySelectorAll('[data-action]')) {
     button.addEventListener('click', async () => {
       const {action, id} = button.dataset;
+      const isResend = action === 'resend' || action === 'resend_business';
+      const refresh = document.getElementById('refreshResults');
       const question = {
         scan: '扫描尚未入队的历史订单？符合条件的订单将由后台自动补缺。',
         retry: `重新提交任务 #${id} 的订单或套餐资料？只补缺，不换绑。`,
         reconcile: `确定已在平台核对任务 #${id}？此操作将结束本地任务，不会写入平台。`
       };
-      if (!confirm(question[action])) return;
+      const prompt = question[action === 'retry_business' ? 'retry' : action];
+      if (prompt && !confirm(prompt)) return;
       button.disabled = true;
+      const payload = {action, id:id ? Number(id) : undefined};
+      if (isResend) payload.resend_count = Number(button.dataset.count);
       try {
         const response = await fetch('/api/platform-reviews', {
           method:'POST', headers:{'Content-Type':'application/json'},
-          body:JSON.stringify({action,id:id ? Number(id) : undefined})
+          body:JSON.stringify(payload)
         });
         const data = await response.json();
         if (!data.ok) throw new Error(data.error || '操作失败');
-        if (action === 'scan') {
+        if (isResend) {
+          button.textContent = '已入队';
+          document.getElementById('notice').textContent = `任务 #${id} 已加入推送队列，刷新可查看处理结果。`;
+          const status = button.closest('tr').querySelector('.done');
+          status.classList.remove('done');
+          status.textContent = '已提交再次推送';
+        } else if (action === 'scan') {
           alert(`新增 ${data.added} 条历史任务。请刷新查看处理结果。`);
           location.assign('/platform-reviews?state=all&history=1');
-        } else location.reload();
+        } else if (refresh) filters.requestSubmit(refresh);
+        else location.reload();
       } catch (error) {
         alert(error.message);
         button.disabled = false;

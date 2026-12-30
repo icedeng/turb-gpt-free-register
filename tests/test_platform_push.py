@@ -328,7 +328,7 @@ class PlatformPushTests(unittest.TestCase):
         self.assertEqual(self.tasks()[-1]['reason'], 'local_archived')
         self.post.assert_not_called()
 
-    def test_review_console_auth_scan_retry_and_reconcile(self):
+    def review_client(self):
         from flask import Flask
         from webui.auth import init_auth, register_auth_routes
         from webui.platform_reviews import register_platform_review_routes
@@ -336,7 +336,133 @@ class PlatformPushTests(unittest.TestCase):
         init_auth(app, auth_code='local-test')
         register_auth_routes(app)
         register_platform_review_routes(app)
-        client = app.test_client()
+        return app.test_client()
+
+    def test_batch_review_row_actions(self):
+        client = self.review_client()
+        client.environ_base['HTTP_X_AUTH_CODE'] = 'local-test'
+        url = '/api/platform-reviews'
+        filters = {'emails': EMAIL + '\nother@example.test', 'history': '1'}
+        self.legacy_order('old')
+        queue.backfill_history()
+        self.sql("UPDATE platform_push_tasks SET state='done'")
+        task_id = self.tasks()[0]['id']
+        self.sql('ALTER TABLE platform_push_tasks DROP COLUMN business_only')
+        page = client.post('/platform-reviews', data=filters)
+        self.assertIn('<th>操作</th>', page.text)
+        self.assertIn(f'data-action="resend_business" data-id="{task_id}" data-count="0"', page.text)
+        self.assertIn('data-action="resend"', client.get('/platform-reviews').text)
+        self.assertNotIn('只读', page.text)
+        self.assertFalse(self.post.called)
+
+        data = {'action': 'resend_business', 'id': task_id, 'resend_count': 0}
+        self.assertEqual(client.post(url, json=data).status_code, 202)
+        self.assertEqual(client.post(url, json=data).status_code, 409)
+        self.assertNotIn('data-action="resend_business"', client.post('/platform-reviews', data=filters).text)
+        self.post.side_effect = [requests.Timeout(), response()]
+        queue._run_push(EMAIL)
+        self.sql('UPDATE platform_push_tasks SET due=0')
+        queue._run_push(EMAIL)
+        first, retry = [call.kwargs['json'] for call in self.post.call_args_list]
+        self.assertEqual(first, retry)
+        self.assertEqual(first['phone_order_id'], 'old')
+        self.assertEqual(first['duplicate_action'], 'merge')
+        self.assertFalse({'password', 'secret', 'email_url', 'new_binding'} & first.keys())
+        self.assertIn('data-count="1"', client.post('/platform-reviews', data=filters).text)
+
+    def test_batch_review_plan_retry_and_reconcile(self):
+        client = self.review_client()
+        client.environ_base['HTTP_X_AUTH_CODE'] = 'local-test'
+        url = '/api/platform-reviews'
+        service.enqueue_platform_push(EMAIL)
+        self.sql("UPDATE platform_push_tasks SET state='review',reason='unavailable'")
+        task_id = self.tasks()[0]['id']
+        page = client.post('/platform-reviews', data={'emails': EMAIL, 'state': 'review'})
+        self.assertIn('data-action="retry_business"', page.text)
+        self.assertIn('data-action="reconcile"', page.text)
+        self.assertEqual(client.post(url, json={'action': 'retry_business', 'id': task_id}).status_code, 200)
+        self.post.return_value = response(409, detail='已有其他绑定订单')
+        queue._run_push(EMAIL)
+        body = self.post.call_args.kwargs['json']
+        self.assertEqual(body['plan'], 'Plus')
+        self.assertFalse({'password', 'secret', 'email_url', 'new_binding'} & body.keys())
+        self.assertEqual(client.post(url, json={'action': 'reconcile', 'id': task_id}).status_code, 200)
+        self.assertEqual(self.tasks()[0]['state'], 'reconciled')
+        self.assertEqual(self.post.call_count, 1)
+
+    def test_resend_completed_history_from_console(self):
+        client = self.review_client()
+        url = '/api/platform-reviews'
+        listing = '/platform-reviews?state=all&history=1'
+        self.legacy_order('old')
+        queue.backfill_history()
+        task_id = self.tasks()[0]['id']
+        data = {'action': 'resend', 'id': task_id, 'resend_count': 0}
+        self.assertEqual(client.post(url, json=data).status_code, 401)
+        client.environ_base['HTTP_X_AUTH_CODE'] = 'local-test'
+        self.assertEqual(client.post(url, json=data).status_code, 409)
+        queue._run_push(EMAIL)
+        first = self.post.call_args.kwargs['json']
+        # 模拟升级前的任务和日志。
+        self.sql('ALTER TABLE platform_push_tasks DROP COLUMN resend_count')
+        self.sql('ALTER TABLE platform_push_logs DROP COLUMN resend_count')
+        page = client.get(listing)
+        self.assertIn(EMAIL, page.text)
+        self.assertIn('data-action="resend"', page.text)
+        self.assertIn('data-count="0"', page.text)
+        with patch.object(service.cfg, 'GPT_ASSET_PUSH_ENABLED', False):
+            self.assertNotIn('data-action="resend"', client.get(listing).text)
+            self.assertEqual(client.post(url, json=data).status_code, 409)
+        with patch.object(service.cfg, 'GPT_ASSET_PUSH_SOURCE', 'another'):
+            self.assertEqual(client.post(url, json=data).status_code, 409)
+        self.assertEqual(client.post(url, json={**data, 'resend_count': False}).status_code, 400)
+        self.assertEqual(client.post(url, json=data).status_code, 202)
+        queue.start_pending_pushes.assert_called_once_with(EMAIL)
+        self.assertEqual(client.post(url, json=data).status_code, 409)
+        self.assertNotIn('data-action="resend"', client.get(listing).text)
+        self.assertEqual(self.post.call_count, 1)
+        self.assertEqual(self.tasks()[0]['state'], 'pending')
+        self.assertEqual(queue.backfill_history(), 0)
+        self.post.side_effect = [requests.Timeout(), response(status='skipped', reason='unchanged')]
+        with patch.object(service, '_get_push_metadata', side_effect=AssertionError):
+            queue._run_push(EMAIL)
+            self.sql('UPDATE platform_push_tasks SET due=0')
+            queue._run_push(EMAIL)
+        second, retry = [call.kwargs['json'] for call in self.post.call_args_list[1:]]
+        self.assertNotEqual(first['request_id'], second['request_id'])
+        self.assertGreater(second['source_version'], first['source_version'])
+        self.assertEqual(second, retry)
+        self.assertEqual(second['phone_order_id'], 'old')
+        self.assertEqual(second['duplicate_action'], 'merge')
+        self.assertFalse({'password', 'secret', 'email_url', 'new_binding'} & second.keys())
+        self.assertEqual([(t['state'], t['kind']) for t in self.tasks()], [('done', 'history')])
+        self.assertEqual(client.post(url, json=data).status_code, 409)
+        self.assertIn('data-count="1"', client.get(listing).text)
+        logs = self.sql('SELECT resend_count FROM platform_push_logs WHERE task_id=? ORDER BY id', task_id)
+        self.assertEqual([r['resend_count'] for r in logs], [0, 1, 1])
+
+    def test_resend_plan_recovers_without_duplicate_after_worker_exit(self):
+        service.enqueue_platform_push(EMAIL)
+        self.sql("UPDATE platform_push_tasks SET state='done',reason='updated'")
+        task_id = self.tasks()[0]['id']
+        queue.resend_platform_task(task_id, 0)
+        task = queue._claim(EMAIL)
+        self.assertEqual(task['kind'], 'business')
+        self.assertTrue(service.push_business_task(task)['ok'])
+        # 请求已成功，但工作线程在写队列完成状态之前退出。
+        self.sql('UPDATE platform_push_tasks SET due=0')
+        queue._run_push(EMAIL)
+        self.assertEqual(self.post.call_count, 1)
+        self.assertEqual(self.tasks()[0]['state'], 'done')
+        self.sql("UPDATE accounts SET payload=json_set(payload,'$.plan_type','Free')")
+        queue.resend_platform_task(task_id, 1)
+        queue._run_push(EMAIL)
+        bodies = [call.kwargs['json'] for call in self.post.call_args_list]
+        self.assertEqual([b['plan'] for b in bodies], ['Plus', 'Free'])
+        self.assertTrue(all(not {'password', 'secret', 'email_url', 'phone_bound'} & b.keys() for b in bodies))
+
+    def test_review_console_auth_scan_retry_and_reconcile(self):
+        client = self.review_client()
         url = '/api/platform-reviews'
         self.legacy_order('old')
         self.assertEqual(client.post(url, json={'action': 'scan'}).status_code, 401)
