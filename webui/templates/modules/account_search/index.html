@@ -1,0 +1,13 @@
+{# 本地扩展：两版账号页共用输入弹窗和筛选提示，表格及分页由原账号页渲染。 #}
+{% include 'modules/account_search/dialog.html' %}
+<div id="emailSearchResults" hidden>
+  <div class="es-summary">
+    <button type="button" class="es-clear" title="清除批量搜索" aria-label="清除批量邮箱筛选"></button>
+    <span role="status"></span>
+    <span>仅限本地管理，凭据和登录操作已停用</span>
+  </div>
+  <details hidden><summary>查看未匹配邮箱</summary><pre></pre></details>
+</div>
+<script>
+{% include 'modules/account_search/script.js' %}
+</script>

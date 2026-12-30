@@ -1,0 +1,62 @@
+<style>
+  #emailSearchOpen { flex:none; align-self:center; }
+  #emailSearchDialog {
+    width:min(560px,94vw); max-height:90vh; overflow:auto; padding:22px;
+    border:1px solid var(--line); border-radius:10px; background:var(--surface);
+    color:var(--text); box-shadow:0 16px 48px #15243c26; font-size:14px;
+  }
+  #emailSearchDialog::backdrop { background:#10241e50; }
+  #emailSearchDialog .es-head, #emailSearchDialog .es-foot, #emailSearchResults .es-summary {
+    display:flex; align-items:center; gap:10px; flex-wrap:wrap;
+  }
+  #emailSearchDialog .es-head { justify-content:space-between; margin-bottom:16px; }
+  #emailSearchDialog h2 { margin:0; font-size:17px; font-weight:650; }
+  #emailSearchDialog .es-close { background:none; color:var(--muted); font-size:22px; border:none; padding:0 6px; cursor:pointer; }
+  #emailSearchDialog label { display:block; margin-top:12px; color:var(--muted); }
+  #emailSearchDialog select, #emailSearchDialog textarea {
+    width:100%; margin:5px 0; padding:9px 12px; border:1px solid var(--line);
+    border-radius:6px; color:var(--text); background:var(--surface); font:inherit;
+  }
+  #emailSearchDialog textarea { display:block; resize:vertical; line-height:1.65; min-height:120px; font-size:13px; }
+  #emailSearchDialog :focus-visible { outline:2px solid #147455; outline-offset:2px; }
+  #emailSearchDialog p, #emailSearchResults .es-summary { color:var(--muted); font-size:13px; }
+  #emailSearchDialog p { margin:18px 0 14px; line-height:1.6; }
+  #emailSearchDialog .es-foot { justify-content:flex-end; border-top:1px solid var(--line); padding-top:14px; }
+  #emailSearchDialog #emailSearchApply { background:#147455; color:white; border-color:#147455; }
+  #emailSearchDialog #emailSearchApply:disabled { opacity:.42; cursor:not-allowed; }
+  #emailSearchCounts { font-size:13px; line-height:1.8; font-variant-numeric:tabular-nums; }
+  #emailSearchCounts small { display:block; color:#a45400; overflow-wrap:anywhere; }
+  #emailSearchResults[hidden], #emailSearchResults [hidden] { display:none !important; }
+  #accountsPanelV2 #emailSearchResults { padding:6px 16px 0; }
+  #tab-accounts button[data-email-search-locked] { opacity:.45; }
+  #emailSearchResults .es-summary { padding:6px 0; }
+  #emailSearchResults .es-clear {
+    padding:5px 10px; background:#ecf8f3; color:#10674e; border:1px solid #b2dfcf;
+    border-radius:6px; cursor:pointer; font:inherit;
+  }
+  #emailSearchResults details { padding:0 0 6px; font-size:13px; }
+  #emailSearchResults summary { cursor:pointer; color:var(--blue); }
+  #emailSearchResults pre { white-space:pre-wrap; overflow-wrap:anywhere; max-height:150px; overflow:auto; }
+</style>
+<button type="button" id="emailSearchOpen" aria-haspopup="dialog" aria-controls="emailSearchDialog" hidden>批量搜索</button>
+<dialog id="emailSearchDialog" aria-labelledby="emailSearchTitle">
+  <div class="es-head">
+    <h2 id="emailSearchTitle">批量搜索</h2>
+    <button type="button" class="es-close" aria-label="关闭">×</button>
+  </div>
+  <label for="emailSearchField">匹配字段</label>
+  <select id="emailSearchField" disabled><option>邮箱地址（精确匹配）</option></select>
+  <label for="emailSearchInput">搜索内容 · 每行一个邮箱</label>
+  <textarea id="emailSearchInput" rows="6" autocomplete="off" autocapitalize="none" autofocus
+    spellcheck="false" aria-describedby="emailSearchHint emailSearchCounts"
+    placeholder="alice@example.com&#10;bob@example.com&#10;&#10;粘贴多列数据时仅保留第一个 ---- 前的邮箱"></textarea>
+  <div id="emailSearchCounts" role="status"><span></span><small></small></div>
+  <p id="emailSearchHint">{{ email_search_hint | default('在当前账号列表中筛选，保留其他筛选条件并清空勾选。重新加载页面后清除邮箱筛选。') }}</p>
+  <div class="es-foot">
+    <button type="button" class="btn" id="emailSearchCancel">取消</button>
+    <button type="button" class="btn" id="emailSearchApply" disabled>应用筛选</button>
+  </div>
+</dialog>
+<script>
+{% include 'modules/account_search/dialog.js' %}
+</script>

@@ -3380,7 +3380,10 @@ async function loadAccounts() {
     const dateFrom = document.getElementById('dateFromAccountsV2')?.value || '';
     const dateTo = document.getElementById('dateToAccountsV2')?.value || '';
     const p = PAGERS.accounts;
-    const res = await api(`/api/accounts?paged=1&page=${encodeURIComponent(p.page)}&page_size=${encodeURIComponent(p.size)}&archived=${encodeURIComponent(archived)}&plan=${encodeURIComponent(plan)}&codex_status=${encodeURIComponent(codex)}&totp_status=${encodeURIComponent(totp)}&q=${encodeURIComponent(q)}&date_from=${encodeURIComponent(dateFrom)}&date_to=${encodeURIComponent(dateTo)}`, {signal: controller.signal});
+    // 本地扩展：批量邮箱仅切换查询条件，沿用下方的列表、分页和刷新逻辑。
+    const res = window.accountEmailSearch?.active
+      ? await accountEmailSearch.load({archived, plan, codex, totp, q, dateFrom, dateTo}, controller.signal)
+      : await api(`/api/accounts?paged=1&page=${encodeURIComponent(p.page)}&page_size=${encodeURIComponent(p.size)}&archived=${encodeURIComponent(archived)}&plan=${encodeURIComponent(plan)}&codex_status=${encodeURIComponent(codex)}&totp_status=${encodeURIComponent(totp)}&q=${encodeURIComponent(q)}&date_from=${encodeURIComponent(dateFrom)}&date_to=${encodeURIComponent(dateTo)}`, {signal: controller.signal});
     // 有更新请求时丢弃旧快照，finally 合并读取最新列表。
     if (accountsReloadPending) return;
     ACCOUNTS = res.items || [];
@@ -3401,6 +3404,8 @@ async function loadAccounts() {
 }
 async function pollAccountPlanStatuses() {
   if (planStatusLoading || accountsLoading) return;
+  // 本地扩展：批量邮箱搜索的自动刷新保持同一范围。
+  if (window.accountEmailSearch?.active) return loadAccounts();
   planStatusLoading = true;
   try {
     const archived = SHOW_ARCHIVED_ACCOUNTS ? 'only' : '0';
@@ -3412,6 +3417,8 @@ async function pollAccountPlanStatuses() {
     const dateTo = document.getElementById('dateToAccountsV2')?.value || '';
     const p = PAGERS.accounts;
     const snapshot = await api(`/api/accounts/plan-check-status?page=${encodeURIComponent(p.page)}&page_size=${encodeURIComponent(p.size)}&archived=${encodeURIComponent(archived)}&plan=${encodeURIComponent(plan)}&codex_status=${encodeURIComponent(codex)}&totp_status=${encodeURIComponent(totp)}&q=${encodeURIComponent(q)}&date_from=${encodeURIComponent(dateFrom)}&date_to=${encodeURIComponent(dateTo)}`);
+    // 本地扩展：忽略应用批量邮箱筛选前发出的普通轮询。
+    if (window.accountEmailSearch?.active) return;
     const items = snapshot.items || [];
     const accountById = new Map(ACCOUNTS.map(r => [Number(r.id), r]));
     const hasUnknown = items.some(item => !accountById.has(Number(item.id)));
@@ -3467,6 +3474,8 @@ function _codexCellV2(r) {
   return `<span class="acc-v2-muted">-</span>`;
 }
 function _totpCellV2(r) {
+  // 本地扩展：批量邮箱筛选仅展示状态，不读取验证码缓存。
+  if (window.accountEmailSearch?.active) return accountEmailSearch.totpStatus(r);
   const enabled = !!r.totp_enabled;
   const status = r.totp_setup_status || '';
   const titleText = r.totp_setup_message || r.totp_setup_error || '';
@@ -3712,6 +3721,8 @@ function _tokenCellV2(r) {
   else if (live === 'deactivated') liveHtml = `<div class="acc-v2-sub" title="${esc(liveErr || liveAt)}" style="color:#f56c6c">查活: 已废</div>`;
   else if (live === 'failed') liveHtml = `<div class="acc-v2-sub" title="${esc(liveErr || liveAt)}" style="color:#e6a23c">查活: 失败</div>`;
   if (r.has_access_token) {
+    // 本地扩展：批量邮箱筛选只显示 Token 是否存在。
+    if (window.accountEmailSearch?.active) return `有Token${liveHtml}`;
     return `<button type="button" class="acc-v2-token-copy" data-account-copy-secret="access_token" data-account-id="${esc(r.id)}" title="复制完整 Token">复制</button>${liveHtml}`;
   }
   return `<span class="pill status-failed">无Token</span>${liveHtml}`;
@@ -3792,6 +3803,8 @@ function renderAccounts() {
   const bodyV2 = $('#accountsBodyV2');
   if (bodyV2) {
     bodyV2.innerHTML = rows.map(rowHtmlV2).join('') || '<tr><td colspan="12" style="text-align:center;color:#909399;padding:28px;">暂无账号</td></tr>';
+    // 本地扩展：批量邮箱范围内只开放本地管理操作。
+    if (window.accountEmailSearch?.active) accountEmailSearch.limitRowActions();
   }
   updateAccountSelectionUi(rows);
   _renderPager('accounts', total);
@@ -7142,5 +7155,7 @@ setInterval(() => { if (!$('#tab-accounts').classList.contains('hidden')) pollAc
 </script>
 {% include 'promo_details.html' %}
 {% include 'account_inspections.html' %}
+{# 本地扩展：批量邮箱搜索，控件及样式在模块内挂载。 #}
+{% include 'modules/account_search/index.html' %}
 </body>
 </html>

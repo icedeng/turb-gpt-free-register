@@ -4,9 +4,13 @@
 
 from flask import Flask, jsonify, request
 from core import account_import_db as db
+from webui.account_search import register_account_search  # 本地扩展：批量邮箱搜索
 
 
 def register_account_import_routes(app: Flask):
+    # 本地扩展：批量邮箱搜索沿用账号模块注册入口，避免改动上游 app.py。
+    register_account_search(app)
+
     @app.post("/api/accounts/import-local")
     def api_import_local_accounts():
         data = request.get_json(silent=True) or {}
