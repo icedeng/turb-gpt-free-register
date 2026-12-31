@@ -19,38 +19,6 @@
   open.hidden = false;
   toolbar.before(results);
 
-  // 工具栏会随勾选重设 disabled。单独使用 inert，清除时保留上游自己的按钮状态。
-  function syncToolbar() {
-    if (active.length) {
-      for (const button of toolbar.querySelectorAll('button:not([inert])')) {
-        if (/^btn(?:NoteSelectedAccounts|ArchiveSelectedAccounts|CopySelectedEmails)(?:V2)?$/.test(button.id)) continue;
-        button.inert = true;
-        button.dataset.emailSearchLocked = '';
-      }
-    } else {
-      for (const button of toolbar.querySelectorAll('[data-email-search-locked]')) {
-        button.inert = false;
-        delete button.dataset.emailSearchLocked;
-      }
-    }
-  }
-
-  // 原表每次重绘都会生成新按钮，只保留本地管理和套餐详情。
-  function limitRowActions() {
-    for (const button of body.querySelectorAll('button')) {
-      if (!button.matches('[data-account-note], [data-account-archive], [data-acc-more-toggle], [data-promo-details]')) {
-        button.disabled = true;
-      }
-    }
-  }
-
-  function totpStatus(row) {
-    if (row.totp_enabled) return '已启用';
-    if (row.totp_setup_status === 'queued') return '排队中';
-    if (row.totp_setup_status === 'running') return '开启中';
-    return row.totp_setup_status === 'failed' ? '设置失败' : '未启用';
-  }
-
   function setRange(emails) {
     active = emails;
     ACCOUNT_SELECTED.clear();
@@ -58,7 +26,6 @@
     planStatusRevision = '';
     ACCOUNTS = [];
     ACCOUNTS_TOTAL = 0;
-    syncToolbar();
     renderAccounts();
     results.hidden = !active.length;
     missing.hidden = true;
@@ -97,5 +64,6 @@
 
   bindEmailSearchDialog(open, () => active, setRange);
   clear.addEventListener('click', () => setRange([]));
-  window.accountEmailSearch = { get active() { return active.length > 0; }, load, limitRowActions, totpStatus };
+  window.accountEmailSearch = { get active() { return active.length > 0; }, load };
 })();
+

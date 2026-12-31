@@ -3475,7 +3475,6 @@ function _codexCellV2(r) {
 }
 function _totpCellV2(r) {
   // 本地扩展：批量邮箱筛选仅展示状态，不读取验证码缓存。
-  if (window.accountEmailSearch?.active) return accountEmailSearch.totpStatus(r);
   const enabled = !!r.totp_enabled;
   const status = r.totp_setup_status || '';
   const titleText = r.totp_setup_message || r.totp_setup_error || '';
@@ -3722,7 +3721,6 @@ function _tokenCellV2(r) {
   else if (live === 'failed') liveHtml = `<div class="acc-v2-sub" title="${esc(liveErr || liveAt)}" style="color:#e6a23c">查活: 失败</div>`;
   if (r.has_access_token) {
     // 本地扩展：批量邮箱筛选只显示 Token 是否存在。
-    if (window.accountEmailSearch?.active) return `有Token${liveHtml}`;
     return `<button type="button" class="acc-v2-token-copy" data-account-copy-secret="access_token" data-account-id="${esc(r.id)}" title="复制完整 Token">复制</button>${liveHtml}`;
   }
   return `<span class="pill status-failed">无Token</span>${liveHtml}`;
@@ -3803,8 +3801,6 @@ function renderAccounts() {
   const bodyV2 = $('#accountsBodyV2');
   if (bodyV2) {
     bodyV2.innerHTML = rows.map(rowHtmlV2).join('') || '<tr><td colspan="12" style="text-align:center;color:#909399;padding:28px;">暂无账号</td></tr>';
-    // 本地扩展：批量邮箱范围内只开放本地管理操作。
-    if (window.accountEmailSearch?.active) accountEmailSearch.limitRowActions();
   }
   updateAccountSelectionUi(rows);
   _renderPager('accounts', total);

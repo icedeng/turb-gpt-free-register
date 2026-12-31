@@ -84,12 +84,13 @@ def enqueue_platform_push(email: str) -> dict:
     return start_pending_pushes(email)
 
 
-# 轮询和领取共用排序。复核期间重新放回的旧任务不能抢占当前租约或插入重试中间。
-_ACTIVE = "state IN ('running','pending','waiting')"
+# 保留与旧库部分索引相同的条件，在排序前排除等待资料的任务。就绪通知会将其转回 pending。
+_RUNNABLE = "state IN ('running','pending','waiting') AND state<>'waiting'"
+# 轮询和领取共用排序，重新唤醒的旧任务不能抢占当前租约或插入重试中间。
 _ORDER = "(state='running') DESC, (retries>0) DESC, id"
 _HEAD = f"""SELECT id FROM (
     SELECT id, ROW_NUMBER() OVER (PARTITION BY email ORDER BY {_ORDER}) AS position
-    FROM platform_push_tasks WHERE scope=? AND {_ACTIVE}
+    FROM platform_push_tasks WHERE scope=? AND {_RUNNABLE}
 ) WHERE position=1"""
 
 
@@ -125,19 +126,28 @@ def _claim(email):
     with closing(db.get_sqlite_conn()) as conn, conn:
         conn.execute('BEGIN IMMEDIATE')
         row = conn.execute(f"""SELECT * FROM platform_push_tasks WHERE scope=? AND email=?
-            AND {_ACTIVE} ORDER BY {_ORDER} LIMIT 1""", (scope(), email)).fetchone()
-        if not row or row['state'] not in ('pending', 'running') or row['due'] > time.time():
+            AND {_RUNNABLE} ORDER BY {_ORDER} LIMIT 1""", (scope(), email)).fetchone()
+        if not row or row['due'] > time.time():
             return None
         lease = uuid4().hex
-        kind = row['kind']
-        if kind == 'normal' and conn.execute("""SELECT 1 FROM platform_push_tasks
+        kind, business_only = row['kind'], row['business_only']
+        # 前序资料尚未就绪时，新任务只补本单或套餐。领取时固化范围，租约恢复和重试沿用原请求。
+        if (row['state'] == 'pending' and not row['retries'] and not row['confirmed_order']
+                and conn.execute("""SELECT 1 FROM platform_push_tasks
+                    WHERE scope=? AND email=? AND state='waiting' AND id<? LIMIT 1""",
+                    (row['scope'], email, row['id'])).fetchone()):
+            business_only = 1
+            if kind == 'normal':
+                kind = 'business'
+        elif kind == 'normal' and conn.execute("""SELECT 1 FROM platform_push_tasks
                 WHERE scope=? AND email=? AND state='review' AND id<? LIMIT 1""",
                 (row['scope'], email, row['id'])).fetchone():
             kind = 'business'
-        conn.execute("""UPDATE platform_push_tasks SET state='running',notified=0,lease=?,due=?,updated_at=?,kind=?
-                        WHERE id=?""", (lease, time.time()+max(300, cfg.GPT_ASSET_PUSH_TIMEOUT*3),
-                                        db.get_now(), kind, row['id']))
-        return dict(row, lease=lease, kind=kind)
+        conn.execute("""UPDATE platform_push_tasks SET state='running',notified=0,lease=?,due=?,updated_at=?,
+                        kind=?,business_only=? WHERE id=?""",
+                     (lease, time.time()+max(300, cfg.GPT_ASSET_PUSH_TIMEOUT*3),
+                      db.get_now(), kind, business_only, row['id']))
+        return dict(row, lease=lease, kind=kind, business_only=business_only)
 
 
 def _finish(task, result):
@@ -150,6 +160,10 @@ def _finish(task, result):
         state = 'done'
     elif reason in ('account_not_ready', 'twofa_not_ready'):
         state = 'waiting'
+    elif (reason == 'account_not_found' and task['business_only'] and task['kind'] == 'business'
+          and task['account_id'] is None and not task['resend_count']):
+        # 订单可能先于本地账号入库。保留就绪通知的唤醒能力，历史补录和已关联账号仍需复核。
+        state, reason = 'waiting', 'account_not_ready'
     elif reason in ('busy', 'disabled', 'scope_changed'):
         state, delay = 'pending', 15
         if task['reason'] == 'reviewed':
@@ -172,7 +186,7 @@ def _finish(task, result):
                 (db.get_now(), task['scope'], task['email']))
     if changed and state == 'review':
         logger.warning('平台同步任务 %s 待复核，原因 %s', task['id'], reason)
-    return changed and (state in ('done', 'review') or (state == 'pending' and not delay))
+    return changed and (state in ('done', 'review', 'waiting') or (state == 'pending' and not delay))
 
 
 def _run_push(email):

@@ -13,14 +13,23 @@ _FILTERS = {"archived", "plan", "codex", "totp", "q", "dateFrom", "dateTo"}
 # 对齐原账号表的展示列，避免把密码、密钥、支付链接或整个 payload 带回页面。
 _FIELDS = (
     "id", "email", "original_email", "user_name", "email_source", "archived", "created_at",
-    "note", "email_change_status", "codex_status", "totp_setup_status", "live_check_status",
-    "live_checked_at", "current_plan_type", "plan_type", "plan_check_status", "plan_check_ok",
-    "plan_checked_at", "plan_last_success_at", "plan_expires_at", "plan_renews_at", "renews_at",
-    "billing_period", "billing_currency", "discount_amount", "discount_type", "discount_expires_at",
+    "note", "password", "registration_stage", "extra_json",
+    "email_change_status", "email_change_error",
+    "codex_status", "codex_error",
+    "totp_setup_status", "totp_setup_message", "totp_setup_error",
+    "live_check_status", "live_check_error", "live_checked_at", "live_check_fingerprint_text",
+    "current_plan_type", "plan_type", "plan_check_status", "plan_check_ok", "plan_check_error",
+    "plan_check_trigger", "plan_check_queued_at", "plan_check_started_at",
+    "plan_check_network_route", "plan_check_proxy_used", "plan_check_proxy_fallback_reason",
+    "plan_checked_at", "plan_last_success_at", "plan_expires_at", "expires_at", "plan_renews_at", "renews_at",
+    "billing_period", "billing_currency", "discount_amount", "discount_type",
+    "discount_expires_at", "discount_promo_campaign_id",
     "eligible_promo_campaigns", "plus_trial_eligible", "plus_trial_discount_percentage",
     "extract_link_status", "extract_link_type", "extract_link_expires_at",
+    "extract_link_long_url", "extract_link_copy_paste",
+    "extract_link_image_url_png", "extract_link_image_url_svg",
+    "extract_link_error", "extract_link_message", "extract_link_job_id",
 )
-
 
 def _list_item(row):
     item = {key: row[key] for key in _FIELDS if row.get(key) is not None}

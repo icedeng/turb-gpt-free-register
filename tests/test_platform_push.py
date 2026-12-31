@@ -173,6 +173,70 @@ class PlatformPushTests(unittest.TestCase):
         self.assertTrue(all(t['state'] == 'done' for t in self.tasks()))
         self.assertEqual(self.post.call_count, 1)
 
+    def test_waiting_head_does_not_block_plan_and_order_after_restart(self):
+        # 旧库中同一邮箱已有一条等待资料的通知、另一条套餐通知和一笔手机订单。
+        service.enqueue_platform_push(EMAIL)
+        first = queue._claim(EMAIL)
+        service.enqueue_platform_push(EMAIL)
+        self.order('pending-order')
+        self.sql("UPDATE platform_push_tasks SET state='waiting', reason='twofa_not_ready', "
+                 "lease=NULL, notified=0, due=0 WHERE id=?", first['id'])
+        with patch.object(queue, '_TIMER', object()), patch.object(queue, '_submit') as submit:
+            start_pending_pushes()
+            submit.assert_called_once_with(EMAIL)
+            with patch.object(service, 'push_account_by_email', side_effect=AssertionError):
+                queue._run_push(EMAIL)
+            start_pending_pushes(recover_history=False)
+            submit.assert_called_once_with(EMAIL)
+        self.assertEqual([t['state'] for t in self.tasks()], ['waiting', 'done', 'done'])
+        self.assertIsNone(queue._claim(EMAIL))
+        plan, order = [call.kwargs['json'] for call in self.post.call_args_list]
+        self.assertEqual((plan['plan'], order['phone_order_id']), ('Plus', 'pending-order'))
+        for body in (plan, order):
+            self.assertEqual(body['duplicate_action'], 'merge')
+            self.assertFalse({'password', 'secret', 'email_url', 'new_binding'} & body.keys())
+        service.enqueue_platform_push(EMAIL)
+        self.assertEqual(queue._claim(EMAIL)['id'], first['id'])
+
+    def test_worker_continues_after_waiting_and_keeps_order_retry(self):
+        service.enqueue_platform_push(EMAIL)
+        self.order('next')
+        self.post.side_effect = [requests.Timeout(), response()]
+        waiting = {'status': 'skipped', 'reason': 'twofa_not_ready'}
+        with patch.object(service, 'push_account_by_email', return_value=waiting) as normal:
+            queue._run_push(EMAIL)
+            normal.assert_called_once()
+            first, order = self.tasks()
+            self.assertEqual((first['state'], order['retries'], order['business_only']), ('waiting', 1, 1))
+            service.enqueue_platform_push(EMAIL)
+            self.assertIsNone(queue._claim(EMAIL))
+            self.sql('UPDATE platform_push_tasks SET due=0 WHERE id=?', order['id'])
+            retry = queue._claim(EMAIL)
+            self.assertEqual(retry['id'], order['id'])
+            self.assertIsNone(queue._claim(EMAIL))
+            self.assertTrue(queue._finish(retry, service.push_business_task(retry)))
+        bodies = [call.kwargs['json'] for call in self.post.call_args_list]
+        self.assertEqual(bodies[0], bodies[1])
+        self.assertFalse({'password', 'secret', 'email_url', 'new_binding'} & bodies[0].keys())
+
+    def test_order_waits_for_missing_local_account_and_wakes_on_notification(self):
+        email = 'later@example.test'
+        service.enqueue_platform_push(email)
+        phones.insert_phone_verification(email=email, phone='+12025550101', activation_id='late',
+                                         provider='SMSBower', cost='0.125')
+        waiting = {'status': 'skipped', 'reason': 'account_not_ready'}
+        with patch.object(service, 'push_account_by_email', return_value=waiting):
+            queue._run_push(email)
+            self.assertEqual([(t['state'], t['reason']) for t in self.tasks()],
+                             [('waiting', 'account_not_ready')] * 2)
+            self.post.assert_not_called()
+            self.sql('INSERT INTO accounts(email,payload) VALUES(?,?)', email, '{}')
+            service.enqueue_platform_push(email)
+            queue._run_push(email)
+        self.assertEqual(self.tasks()[1]['state'], 'done')
+        self.assertEqual(self.post.call_count, 1)
+        self.assertEqual(self.post.call_args.kwargs['json']['phone_order_id'], 'late')
+
     def test_old_cost_column_and_retry_ceiling(self):
         self.sql('ALTER TABLE phone_verifications DROP COLUMN cost_text')
         self.sql('INSERT INTO phone_verifications(email,cost) VALUES(?,0.036)', EMAIL)
